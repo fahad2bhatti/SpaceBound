@@ -112,6 +112,34 @@ Branch feature/eva (built on feature/rescue-eva). Contract content lives in `src
   Test ad units unless built with `VITE_ADS_REAL=1`. Under-13 players: no ads, no Store. app-ads.txt is live on fahad2bhatti.github.io.
 - Release: `VITE_ADS_REAL=1 npm run android:aab`. `scripts/check-release.mjs` refuses test billing, test ads or a missing upload key.
 
+## Cinema: photo mode + travel mode (cinema-v1, branch spacebound-updates)
+Two modes share one overlay (`.sb-cin-*`):
+- **Photo mode** (`cinema=true`, `cinLive=false`): sim frozen, orbit the ship/astronaut, take a postcard.
+- **Travel mode** (`cinema=true`, `cinLive=true`): sim keeps running. `cinemaTravel()` engages the autopilot toward
+  `save.destination` when the ship is in range and fuelled (`cinApWasOn` remembers whether it was already on), then the
+  cinematic camera follows the moving ship. Out of range/fuel shows `OUT OF RANGE` / `HOLDING` and the camera still flies
+  along with the ship's current velocity. Auto mode eases the camera to keep the destination planet behind the ship;
+  dragging the view turns this tracking off (`cinAuto=false`). Exit hands control back and only stops the autopilot if
+  travel started it.
+- `src/game/postcard.ts`: `LOOKS` (Cinema / Nova / Noir / Raw), `buildPostcard()` = 1600x900 JPEG with grade, vignette,
+  grain, letterbox and a title block (place, ship, credits), `sharePostcard()` (Web Share / Capacitor Share with a file),
+  `downloadPostcard()`.
+- `src/components/spacebound/Cinema.tsx`: director overlay. Drag = orbit, wheel / pinch = zoom, look chips, letterbox toggle,
+  auto orbit, dolly zoom (4.2 s), shutter -> postcard preview (Share / Save / Retake / Done). Travel header shows
+  `CINEMA TRAVEL · <destination> · <distance> · AUTOPILOT/HOLDING`.
+- Engine (`// cinema-v1` in engine.ts): `cinemaEnter(live)`, `cinemaTravel()`, `cinemaExit()`, `cinemaOrbit/Zoom/Auto/Dolly`,
+  `cinemaShot()`, `updateCinema()`, `cinemaTarget()`, `Snap.cinema` / `Snap.cinemaLive`. Photo mode returns early from
+  `update()` (fuel/life/contracts frozen); travel mode runs the sim first and the camera after, so the ship keeps flying.
+- Entry: `C` in flight (keyboard or on-screen C button) = travel; `C` in EVA = photo. `G`, pause menu **"Save to gallery"**,
+  desktop HUD chip **"PHOTO"** (`.sb-cin-hud`) = photo; pause menu "Cinema travel" = travel. The travel overlay is a clean
+  movie view (header + hide + "Take control" only) — look chips, letterbox/dolly toggles and the shutter live only in photo
+  mode, so taking a postcard means pause > Save to gallery (or `G` on desktop). Exit: `C` / `Esc` / Android back, the X
+  button ("Take control" in travel). Chase <-> cockpit is now pause menu "Cockpit view" / "Chase view".
+  Contract markers, destination beacons/beams and landing-zone rings are hidden while a mode is on. Near Vesper Station
+  the cinema camera stops at the hull (raycast), and the station autopilot parks at 8 su instead of 5 so the
+  flight-scale ship is not inside the station model.
+- No save schema change. Postcard sharing on the phone needs `npx cap sync android` (Capacitor Share plugin already installed).
+
 ## Known issues / untested
 - Purchases are not verified on a server. A modded APK could fake a purchase. Low priority while the save is local
   (a cheater can also edit the save); add a Cloud Function check of the purchase token if a cloud save or leaderboard is added.

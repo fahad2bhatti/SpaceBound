@@ -56,6 +56,9 @@ import { TERMS_VERSION } from "./terms"; // welcome-gate-v1
 import { onMissionEnd } from "./ads"; // admob-v1
 import { plan as apPlan, type ApBody, type ApPhase, type V3 } from "./autopilot"; // autopilot-v1
 
+/** cinema-v1: seconds the dolly zoom takes. */
+const CIN_DOLLY_TIME = 4.2;
+
 export type Screen = "menu" | "garage" | "missions" | "solar" | "settings" | "credits" | "play" | "pause" | "store";
 export type Phase =
   | "pad"
@@ -129,6 +132,10 @@ export type Snap = {
   assistActive: boolean;
   hints: string[];
   cam: CamMode;
+  /** cinema-v1: director/photo mode is on (sim frozen, HUD hidden). */
+  cinema: boolean;
+  /** cinema-v1: travel mode (sim keeps flying on autopilot, camera is cinematic). */
+  cinemaLive: boolean;
   flash: number;
   sampleCount: number;
   shipDist: number;
@@ -247,6 +254,20 @@ declare global {
       debugBoard?: () => void;
       debugLaunch?: () => void;
       debugNear?: (id: string) => void;
+      debugState?: () => {
+        phase: string;
+        screen: string;
+        view: string;
+        ap: string | null;
+        outOfRange: boolean;
+        fuel: number;
+        range: number;
+        selected: string;
+        dest: string;
+        cinema: boolean;
+        live: boolean;
+        targetDist: number;
+      };
     };
   }
 }
@@ -420,9 +441,23 @@ export class Spacebound {
   private apBasis = new THREE.Matrix4();
   private apQ = new THREE.Quaternion();
   private prevEsc = false;
+  private prevG = false;
   private footT = 0;
   private screenT = 0;
   private saveT = 0;
+  // cinema-v1: director mode state (orbit around the subject, optional dolly zoom)
+  private cinema = false;
+  private cinLive = false;
+  private cinApWasOn = false;
+  private cinYaw = 0.6;
+  private cinPitch = 0.22;
+  private cinDist = 10;
+  private cinRay = new THREE.Raycaster();
+  private stationGroup: THREE.Group | null = null;
+  private cinAuto = true;
+  private cinDolly = 0;
+  private cinFov = 62;
+  private cinSubject = new THREE.Vector3();
   private camDist = 6.2;
   private lookX = 0;
   private lookY = 0;
@@ -659,6 +694,8 @@ export class Spacebound {
       assistActive: this.phase === "flight" && this.assistActive,
       hints: this.save.hints,
       cam: this.camMode,
+      cinema: this.cinema,
+      cinemaLive: this.cinLive,
       flash: this.flash,
       sampleCount: this.save.samples[this.surfaceBody] ?? 0,
       shipDist: this.shipDistance(),
@@ -1224,7 +1261,8 @@ export class Spacebound {
     const dest = this.save.destination;
     const t = this.apT;
     const er = BODIES.earth.radius;
-    if (dest === "station") return { t: t.copy(this.station), arrive: 5, body: null, floor: 0, done: "Autopilot: Vesper Station reached. You have control." };
+    // cinema-v1: stop a bit further out — the old 5 su put the tiny flight-scale ship inside the hull.
+    if (dest === "station") return { t: t.copy(this.station), arrive: 8, body: null, floor: 0, done: "Autopilot: Vesper Station reached. You have control." };
     if (dest === "orbit") return { t: t.copy(PAD).multiplyScalar(er + 10), arrive: 4, body: "earth", floor: 6, done: "Autopilot: in Earth orbit. You have control." };
     if (dest === "earth") return { t: t.copy(PAD).multiplyScalar(er + 12), arrive: 5, body: "earth", floor: 7, done: "Autopilot: over Northline. Ease down to land." };
     const id = dest as BodyId;
@@ -1456,6 +1494,20 @@ export class Spacebound {
       window.__controlsTest.debugBoard = () => self.debugBoard();
       window.__controlsTest.debugLaunch = () => self.debugLaunch();
       window.__controlsTest.debugNear = (id) => self.debugNear(id);
+      window.__controlsTest.debugState = () => ({
+        phase: self.phase,
+        screen: self.screen,
+        view: self.view,
+        ap: self.ap ? self.ap.phase : null,
+        outOfRange: self.outOfRange(),
+        fuel: self.fuel,
+        range: self.stats().range,
+        selected: self.save.selected,
+        dest: self.save.destination,
+        cinema: self.cinema,
+        live: self.cinLive,
+        targetDist: self.flightPos.distanceTo(self.apTarget().t),
+      });
     }
   }
 
@@ -1518,6 +1570,12 @@ export class Spacebound {
   };
 
   private update(dt: number): void {
+    // cinema-v1: photo mode freezes the simulation and only drives the camera.
+    // Travel mode keeps the sim running and overrides the camera at the end of the frame.
+    if (this.cinema && !this.cinLive) {
+      this.updateCinema(dt);
+      return;
+    }
     this.frameDt = dt;
     this.menuT += dt;
     if (this.toastT > 0) {
@@ -1536,6 +1594,8 @@ export class Spacebound {
     const drag = this.input.consumeDrag();
     const wheel = this.input.consumeWheel();
     this.handleEdges(pulses);
+    // cinema-v1: C / G opened photo mode this frame; skip the sim so the camera doesn't pop back.
+    if (this.cinema && !this.cinLive) return;
     this.look = this.input.consumeLook(); // free-cam-v1: consumed every frame so nothing piles up
     this.frameWheel = wheel;
     if (this.phase !== "flight" && this.atmoBody) {
@@ -1560,6 +1620,8 @@ export class Spacebound {
         if (this.landingT <= 0) this.dismissLanding();
       }
     }
+    // cinema-v1: live travel camera runs after the sim so it follows the moving ship.
+    if (this.cinema && this.cinLive) this.updateCinema(dt);
     this.syncContractMarkers(dt);
     this.tickSpin(dt);
 
@@ -1576,7 +1638,13 @@ export class Spacebound {
     if ((e && !this.prevE) || pulses.interact) this.interact();
     this.prevE = e;
     const c = this.input.held("KeyC");
-    if (((c && !this.prevC) || pulses.cam) && this.phase !== "eva") this.cycleCam();
+    const camTap = (c && !this.prevC) || pulses.cam;
+    if (camTap) {
+      // cinema-v1: flight C = cinematic travel (autopilot + movie camera); EVA = photo mode.
+      if (this.phase === "flight") this.cinemaTravel();
+      else if (this.phase === "eva") this.cinemaEnter(false);
+      else this.cycleCam();
+    }
     this.prevC = c;
     const v = this.input.held("KeyV");
     if (v && !this.prevV && this.phase === "flight") this.levelShip(false);
@@ -1587,6 +1655,10 @@ export class Spacebound {
     const rk = this.input.held("KeyR");
     if (rk && !this.prevR) this.scanNow();
     this.prevR = rk;
+    // cinema-v1: G opens director mode from play.
+    const gk = this.input.held("KeyG");
+    if (gk && !this.prevG && this.screen === "play") this.cinemaEnter();
+    this.prevG = gk;
     const esc = this.input.held("Escape");
     if (esc && !this.prevEsc) this.onEsc();
     this.prevEsc = esc;
@@ -1598,7 +1670,252 @@ export class Spacebound {
     this.onEsc();
   }
 
+  // cinema-v1: director / photo mode -------------------------------------------------
+  /** Freeze the sim and orbit the camera around the current subject (photo mode). */
+  cinemaEnter(live = false): void {
+    if (this.cinema || this.screen !== "play" || this.fault) return;
+    if (this.modalQ.length || this.contracts.result) return;
+    this.cinema = true;
+    this.cinLive = live;
+    this.cinAuto = true;
+    this.cinDolly = 0;
+    this.input.exitLock();
+    const t = this.cinemaTarget(this.cinSubject);
+    const off = this.v1.copy(this.camera.position).sub(t);
+    const flightRig = this.phase === "flight" ? this.flightRig : null;
+    if (flightRig) {
+      // Frame the hull: the ship is scaled by FLIGHT_SCALE, so a fixed distance is too far for small ships.
+      this.cinDist = THREE.MathUtils.clamp(flightRig.half.z * flightRig.group.scale.x * 6.2, 2.4, 6.5);
+    } else if (this.phase === "eva") {
+      this.cinDist = 1.6; // the astronaut is tiny next to the shuttle
+    } else {
+      this.cinDist = 9;
+    }
+    this.cinYaw = Math.atan2(off.x, off.z);
+    this.cinPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(off.y / Math.max(1, off.length()), -1, 1)), 0.12, 1.1);
+    if (this.phase === "flight") {
+      // 3/4 view with the planet behind the ship: camera sits outward from the body, swung to one side.
+      const c = this.bodyPos.get(this.dominant());
+      if (c) {
+        const out = this.v2.copy(t).sub(c).normalize();
+        const lat = this.v3.crossVectors(out, this.v4.set(0, 1, 0));
+        if (lat.lengthSq() < 1e-4) lat.set(1, 0, 0);
+        lat.normalize();
+        const dir = this.v5
+          .copy(out)
+          .multiplyScalar(0.8)
+          .addScaledVector(lat, 0.6)
+          .addScaledVector(this.v4.set(0, 1, 0), 0.05)
+          .normalize();
+        this.cinYaw = Math.atan2(dir.x, dir.z);
+        this.cinPitch = Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1));
+      }
+    }
+    this.cinFov = this.camera.fov;
+    this.audio.setAtmo(0);
+    this.cinemaClean(true);
+    this.notifyNow = true;
+  }
+
+  /**
+   * cinema-v1: C in flight = cinematic travel. The ship keeps flying (autopilot to the
+   * current destination when a route exists) while the camera does the movie shots.
+   */
+  cinemaTravel(): void {
+    if (this.cinema) {
+      this.cinemaExit();
+      return;
+    }
+    if (this.screen !== "play" || this.fault || this.modalQ.length || this.contracts.result) return;
+    if (this.phase !== "flight") {
+      this.cinemaEnter(false);
+      return;
+    }
+    // Range/fuel checks live inside toggleAutopilot; without a route the camera still flies along.
+    this.cinApWasOn = !!this.ap;
+    if (!this.ap && !this.outOfRange() && this.fuel > 0) this.toggleAutopilot();
+    this.cinemaEnter(true);
+  }
+
+  cinemaExit(): void {
+    if (!this.cinema) return;
+    const wasLive = this.cinLive;
+    this.cinema = false;
+    this.cinLive = false;
+    if (wasLive && !this.cinApWasOn) this.stopAutopilot(null); // exiting hands the controls back
+    this.cinDolly = 0;
+    this.cinemaClean(false);
+    this.camera.fov = this.cinFov;
+    this.camera.updateProjectionMatrix();
+    this.notifyNow = true;
+  }
+
+  /** Hide 3D gameplay UI (contract markers, destination beacons + beams) so the shot is clean. */
+  private cinemaClean(on: boolean): void {
+    if (this.markerGroup) this.markerGroup.visible = !on;
+    if (this.view !== "flight") return;
+    this.flightScene.traverse((o) => {
+      if (o.userData.beacon || o.userData.beaconBeam) o.visible = !on;
+    });
+  }
+
+  cinemaOrbit(dx: number, dy: number): void {
+    if (!this.cinema) return;
+    this.cinAuto = false;
+    this.cinYaw -= dx * 0.007;
+    this.cinPitch = THREE.MathUtils.clamp(this.cinPitch + dy * 0.006, -0.85, 1.25);
+  }
+
+  cinemaZoom(delta: number): void {
+    if (!this.cinema) return;
+    this.cinAuto = false;
+    this.cinDist = THREE.MathUtils.clamp(this.cinDist * (1 + delta * 0.0013), 2.2, 600);
+  }
+
+  cinemaAuto(on: boolean): void {
+    this.cinAuto = on;
+  }
+
+  /** Vertigo / dolly zoom: FOV and distance move together so the subject keeps its size. */
+  cinemaDolly(): void {
+    if (!this.cinema) return;
+    this.cinDolly = CIN_DOLLY_TIME;
+    this.cinAuto = false;
+  }
+
+  /** Render one clean frame and return it as a PNG data URL. */
+  cinemaShot(): string | null {
+    if (!this.cinema) return null;
+    try {
+      this.renderer.render(this.activeScene, this.camera);
+      return this.canvas.toDataURL("image/png");
+    } catch {
+      return null;
+    }
+  }
+
+  private cinemaTarget(out: THREE.Vector3): THREE.Vector3 {
+    if (this.phase === "flight") return out.copy(this.flightPos);
+    if (this.phase === "eva") return out.copy(this.evaPos);
+    if (this.phase === "surface") return out.set(this.walker.x, this.walker.y + 1.25, this.walker.z);
+    const rig = this.phase.startsWith("surface") ? this.surfaceRig : this.padRig;
+    if (rig) return out.copy(rig.group.position).setY(rig.group.position.y + 1.5);
+    return out.copy(this.camera.position);
+  }
+
+  private updateCinema(dt: number): void {
+    this.frameDt = dt;
+    // Drain the input queues: nothing should replay when the sim resumes.
+    this.input.consumeMouse();
+    this.input.consumePulses();
+    this.input.consumeClick();
+    this.input.consumeDrag();
+    this.input.consumeWheel();
+    this.input.consumeLook();
+
+    const g = this.input.held("KeyG");
+    if (g && !this.prevG) this.cinemaExit();
+    this.prevG = g;
+    const esc = this.input.held("Escape");
+    if (esc && !this.prevEsc) this.cinemaExit();
+    this.prevEsc = esc;
+    const ck = this.input.held("KeyC");
+    if (ck && !this.prevC) this.cinemaExit();
+    this.prevC = ck;
+
+    // Landing-zone rings are drawn by updateFlight; keep them off for the shot (they come back on exit).
+    for (const r of this.zoneRings) r.mesh.visible = false;
+
+    const t = this.cinemaTarget(this.cinSubject);
+    if (this.cinAuto && this.cinDolly <= 0) {
+      // cinema-v1: while travelling, keep the destination planet behind the ship instead of
+      // free-spinning away from it (photo mode keeps the slow orbit).
+      const body = this.cinLive ? DESTS[this.save.destination].body : null;
+      const c = body ? this.bodyPos.get(body) : null;
+      if (c) {
+        const out = this.v2.copy(t).sub(c);
+        if (out.lengthSq() > 1e-6) {
+          out.normalize();
+          const lat = this.v3.crossVectors(out, this.v4.set(0, 1, 0));
+          if (lat.lengthSq() < 1e-4) lat.set(1, 0, 0);
+          else lat.normalize();
+          const dir = this.v5
+            .copy(out)
+            .multiplyScalar(0.78)
+            .addScaledVector(lat, 0.5)
+            .addScaledVector(this.v4.set(0, 1, 0), 0.08)
+            .normalize();
+          const yawD = Math.atan2(dir.x, dir.z);
+          const pitchD = Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1));
+          const k = Math.min(1, dt * 0.55);
+          const dy = THREE.MathUtils.euclideanModulo(yawD - this.cinYaw + Math.PI, Math.PI * 2) - Math.PI;
+          this.cinYaw += dy * k;
+          this.cinPitch += (pitchD - this.cinPitch) * k;
+        }
+      } else {
+        this.cinYaw += dt * 0.09;
+      }
+    }
+
+    let dist = this.cinDist;
+    let fov = this.cinFov;
+
+    if (this.cinDolly > 0) {
+      this.cinDolly = Math.max(0, this.cinDolly - dt);
+      const k = 1 - this.cinDolly / CIN_DOLLY_TIME;
+      const e = k * k * (3 - 2 * k);
+      fov = THREE.MathUtils.lerp(34, 88, e);
+      // Keep the subject the same size on screen: distance * tan(fov/2) stays constant.
+      dist = (this.cinDist * Math.tan(THREE.MathUtils.degToRad(17))) / Math.tan(THREE.MathUtils.degToRad(fov / 2));
+    }
+
+    if (Math.abs(this.camera.fov - fov) > 0.01) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const cp = Math.cos(this.cinPitch);
+    this.v1.set(
+      t.x + Math.sin(this.cinYaw) * cp * dist,
+      t.y + Math.sin(this.cinPitch) * dist,
+      t.z + Math.cos(this.cinYaw) * cp * dist,
+    );
+
+    if (this.phase === "flight") {
+      const b = this.dominant();
+      const c = this.bodyPos.get(b);
+      if (c) {
+        const minR = BODIES[b].radius + 0.6;
+        this.v2.copy(this.v1).sub(c);
+        const l = this.v2.length();
+        if (l < minR) this.v1.copy(c).addScaledVector(this.v2, minR / Math.max(l, 1e-4));
+      }
+      // cinema-v1: near Vesper Station the orbit camera can end up inside the hull; stop it
+      // at the first surface between the ship and the camera so the shot stays clean.
+      if (this.stationGroup && this.stationGroup.position.distanceToSquared(t) < 3600) {
+        this.v2.copy(this.v1).sub(t);
+        const want = this.v2.length();
+        if (want > 1e-3) {
+          this.v2.divideScalar(want);
+          this.cinRay.set(t, this.v2);
+          const hit = this.cinRay.intersectObject(this.stationGroup, true)[0];
+          if (hit && hit.distance < want - 0.1) {
+            this.v1.copy(t).addScaledVector(this.v2, Math.max(1.2, hit.distance - 0.35));
+          }
+        }
+      }
+    }
+
+    this.camera.position.copy(this.v1);
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(t);
+  }
+
   private onEsc(): void {
+    if (this.cinema) {
+      this.cinemaExit();
+      return;
+    }
     if (this.modalQ.length) {
       this.ackModal();
       return;
@@ -1612,6 +1929,12 @@ export class Spacebound {
     if (this.screen === "pause") this.resumePlay();
     else if (this.screen === "play") this.pause();
     else if (this.screen !== "menu") this.back();
+  }
+
+  /** Pause menu: chase <-> cockpit (C in flight now opens Cinema instead). */
+  toggleCam(): void {
+    if (this.phase !== "flight" && this.phase !== "countdown" && this.phase !== "liftoff") return;
+    this.cycleCam();
   }
 
   private cycleCam(): void {
@@ -2358,7 +2681,10 @@ export class Spacebound {
     // autopilot-v1: koi bhi steer / pitch / throttle input = pilot ne control le liya.
     const thrInput =
       this.input.held("KeyW") || this.input.held("KeyS") || (!this.input.hasOverride && Math.abs(this.input.touch.y) > 0.3);
-    if (this.ap && (Math.abs(steer) > 0.05 || Math.abs(pitch) > 0.05 || thrInput)) this.stopAutopilot("Autopilot off. You have control.");
+    // cinema-v1: in travel mode the autopilot keeps the stick (the overlay is the only input).
+    if (this.ap && !this.cinLive && (Math.abs(steer) > 0.05 || Math.abs(pitch) > 0.05 || thrInput)) {
+      this.stopAutopilot("Autopilot off. You have control.");
+    }
     const apOut = this.ap ? this.autopilotStep(rig, dt) : null;
     if (apOut) {
       steer = 0;
@@ -3762,6 +4088,7 @@ export class Spacebound {
     const st = this.buildStation();
     st.position.copy(this.station);
     scene.add(st);
+    this.stationGroup = st;
     const beamMat = new THREE.MeshBasicMaterial({
       color: 0x8ecfff,
       transparent: true,
@@ -3781,6 +4108,7 @@ export class Spacebound {
         const n = key === "earth" ? PAD : this.zoneNormal(key, new THREE.Vector3());
         beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n.clone().normalize());
         beam.position.copy(pos).addScaledVector(n, 15);
+        beam.userData.beaconBeam = true;
         scene.add(beam);
       }
     }

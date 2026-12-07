@@ -3,6 +3,8 @@ import { initAds, setAdsRemoved, setBanner } from "@/game/ads"; // admob-v1
 import { Welcome } from "./Welcome"; // welcome-gate-v1
 import {
   Award,
+  Camera,
+  Eye,
   ShoppingBag,
   Compass,
   Gauge,
@@ -53,6 +55,7 @@ import { novaPrice } from "@/game/store"; // store-v1
 import { PAINTS, STICKERS } from "@/game/cosmetics"; // looks-v1
 import { SUN_GUIDE } from "@/game/guide";
 import { LandingPanel } from "./Landing";
+import { Cinema } from "./Cinema"; // cinema-v1
 // phone-fix-map-v1
 import { App as CapApp } from "@capacitor/app";
 // phone-fix-menu-v1
@@ -211,20 +214,20 @@ export function Game() {
         {snap && snap.screen === "credits" && <Credits act={act} />}
         {snap && snap.screen === "store" && <Store snap={snap} act={act} />}
         {snap && snap.screen === "pause" && <Pause snap={snap} act={act} />}
-        {snap && (snap.screen === "play" || snap.screen === "pause") && snap.screen === "play" && (
+        {snap && snap.screen === "play" && !snap.cinema && (
           <Hud snap={snap} act={act} engineRef={engineRef} />
         )}
-        {snap && snap.screen === "play" && !snap.modal && !snap.contracts.result && <Tips snap={snap} act={act} touch={touchUi} />}
-        {snap && snap.screen === "play" && <ContractResultView snap={snap} act={act} />}
-        {snap && snap.screen === "play" && snap.landing && !snap.modal && !snap.contracts.result && (
+        {snap && snap.screen === "play" && !snap.cinema && !snap.modal && !snap.contracts.result && <Tips snap={snap} act={act} touch={touchUi} />}
+        {snap && snap.screen === "play" && !snap.cinema && <ContractResultView snap={snap} act={act} />}
+        {snap && snap.screen === "play" && !snap.cinema && snap.landing && !snap.modal && !snap.contracts.result && (
           <LandingPanel key={snap.landing.id} snap={snap} act={act} />
         )}
-        {snap?.toast && (
+        {snap?.toast && !snap.cinema && (
           <p className="absolute left-1/2 top-[4.5rem] max-w-md -translate-x-1/2 border border-line bg-bg/90 px-4 py-2 text-center text-sm text-fg sb-toast">
             {snap.toast}
           </p>
         )}
-        {snap && snap.modal && (
+        {snap && snap.modal && !snap.cinema && (
           <div className="pointer-events-auto absolute inset-0 flex items-center justify-center bg-bg/70 p-4">
             <div className="w-full max-w-md border border-line bg-surface p-6 sb-modal">
               <p className="font-display tracking-widest text-accent">{snap.modal.kicker ?? "MISSION COMPLETE"}</p>
@@ -239,11 +242,11 @@ export function Game() {
             </div>
           </div>
         )}
-        {snap && snap.flash > 0.04 && (
+        {snap && snap.flash > 0.04 && !snap.cinema && (
           <div className="absolute inset-0 bg-fg" style={{ opacity: Math.min(0.65, snap.flash) }} />
         )}
-        {snap && touchUi && snap.screen === "play" && !snap.modal && <Touch snap={snap} act={act} />}
-        {snap && touchUi && snap.screen === "play" && !snap.modal && (
+        {snap && touchUi && snap.screen === "play" && !snap.modal && !snap.cinema && <Touch snap={snap} act={act} />}
+        {snap && touchUi && snap.screen === "play" && !snap.modal && !snap.cinema && (
           <div className="absolute left-1/2 top-3 flex -translate-x-1/2 gap-3 sb-topbtns">
             <button
               type="button"
@@ -330,9 +333,10 @@ export function Game() {
             )}
           </div>
         )}
-        {snap && snap.screen === "play" && snap.phase === "flight" && !snap.modal && (
+        {snap && snap.screen === "play" && snap.phase === "flight" && !snap.modal && !snap.cinema && (
           <Waypoint engineRef={engineRef} name={DESTS[snap.destination].name} />
         )}
+        {snap?.cinema && <Cinema snap={snap} act={act} engineRef={engineRef} canvasRef={canvasRef} />}
       </div>
     </main>
   );
@@ -936,6 +940,33 @@ function Pause({ snap, act }: { snap: Snap; act: (fn: (e: Spacebound) => void) =
           <Cmd onClick={() => act((e) => e.open("solar"))}>
             Solar chart <MapIcon className="size-5" />
           </Cmd>
+          <Cmd
+            onClick={() =>
+              act((e) => {
+                e.resumePlay();
+                e.cinemaEnter();
+              })
+            }
+          >
+            Save to gallery <Camera className="size-5" />
+          </Cmd>
+          {snap.phase === "flight" && (
+            <Cmd
+              onClick={() =>
+                act((e) => {
+                  e.resumePlay();
+                  e.cinemaTravel();
+                })
+              }
+            >
+              Cinema travel <Rocket className="size-5" />
+            </Cmd>
+          )}
+          {snap.phase === "flight" && (
+            <Cmd onClick={() => act((e) => e.toggleCam())}>
+              {snap.cam === "cockpit" ? "Chase view" : "Cockpit view"} <Eye className="size-5" />
+            </Cmd>
+          )}
           {snap.phase === "pad" && (
             <Cmd onClick={() => act((e) => e.open("garage"))}>
               Garage <Gauge className="size-5" />
@@ -1013,6 +1044,20 @@ function Hud({
             {snap.phase === "flight" && <p className="text-xs text-muted">{km(snap.destDist)} to target</p>}
           </div>
         </div>
+        {/* cinema-v1: desktop entry point (phones use pause > Save to gallery, the top row is already full) */}
+        <button
+          type="button"
+          aria-label="Save to gallery"
+          className="pointer-events-auto sb-cin-hud"
+          onClick={() =>
+            act((e) => {
+              haptic.tap();
+              e.cinemaEnter();
+            })
+          }
+        >
+          <Camera className="size-4" /> PHOTO
+        </button>
         {flight && snap.zones && <ZonePanel zones={snap.zones} />}
       </div>
       {flight && snap.freeCam && (

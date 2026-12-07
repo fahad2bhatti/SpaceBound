@@ -428,3 +428,96 @@ main:has(.sb-landing) .sb-toast { display: none; }
   .sb-rightcol { right: 0.75rem; top: 0.75rem; gap: 0.3rem; }
   .sb-minimap-cv { width: 4.75rem; height: 4.75rem; }
 }
+
+/* cinema-v1: director / photo mode */
+.sb-cin-vignette {
+  background: radial-gradient(ellipse at 50% 50%, transparent 52%, rgba(4, 6, 10, 0.5) 100%);
+}
+.sb-cin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.sb-cin-btn:hover { border-color: var(--color-primary); }
+.sb-cin-btn-accent { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-bg); }
+.sb-cin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.6rem;
+  height: 2.6rem;
+  border: 1px solid var(--color-line);
+  border-radius: 0.65rem;
+  background: color-mix(in srgb, var(--color-bg) 78%, transparent);
+  color: var(--color-fg);
+  backdrop-filter: blur(6px);
+}
+.sb-cin-icon:hover { border-color: var(--color-primary); }
+.sb-cin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 1.9rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-bg) 72%, transparent);
+  color: var(--color-muted);
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  backdrop-filter: blur(6px);
+}
+.sb-cin-chip-on { border-color: var(--color-accent); color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 16%, transparent); }
+.sb-cin-shutter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.6rem;
+  height: 3.6rem;
+  border-radius: 999px;
+  border: 3px solid var(--color-fg);
+  background: color-mix(in srgb, var(--color-accent) 80%, transparent);
+  color: var(--color-bg);
+  box-shadow: 0 0 0 4px rgba(4, 6, 10, 0.55);
+}
+.sb-cin-shutter:active { transform: scale(0.94); }
+.sb-cin-shutter:disabled { opacity: 0.6; }
+@keyframes sb-cin-flash {
+  from { opacity: 0.85; }
+  to { opacity: 0; }
+}
+.sb-cin-flash { animation: sb-cin-flash 0.24s ease-out forwards; }
+.sb-cin-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.1rem;
+  padding: 0 0.7rem;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-bg) 78%, transparent);
+  color: var(--color-muted);
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  backdrop-filter: blur(6px);
+}
+.sb-cin-hud:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+/* phones have their own camera button in the top row */
+@media (pointer: coarse) {
+  .sb-cin-hud { display: none; }
+}

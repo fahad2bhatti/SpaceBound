@@ -112,6 +112,34 @@ Branch feature/eva (built on feature/rescue-eva). Contract content lives in `src
   Test ad units unless built with `VITE_ADS_REAL=1`. Under-13 players: no ads, no Store. app-ads.txt is live on fahad2bhatti.github.io.
 - Release: `VITE_ADS_REAL=1 npm run android:aab`. `scripts/check-release.mjs` refuses test billing, test ads or a missing upload key.
 
+## Cinema: photo mode + travel mode (cinema-v1, branch spacebound-updates)
+Two modes share one overlay (`.sb-cin-*`):
+- **Photo mode** (`cinema=true`, `cinLive=false`): sim frozen, orbit the ship/astronaut, take a postcard.
+- **Travel mode** (`cinema=true`, `cinLive=true`): sim keeps running. `cinemaTravel()` engages the autopilot toward
+  `save.destination` when the ship is in range and fuelled (`cinApWasOn` remembers whether it was already on), then the
+  cinematic camera follows the moving ship. Out of range/fuel shows `OUT OF RANGE` / `HOLDING` and the camera still flies
+  along with the ship's current velocity. Auto mode eases the camera to keep the destination planet behind the ship;
+  dragging the view turns this tracking off (`cinAuto=false`). Exit hands control back and only stops the autopilot if
+  travel started it.
+- `src/game/postcard.ts`: `LOOKS` (Cinema / Nova / Noir / Raw), `buildPostcard()` = 1600x900 JPEG with grade, vignette,
+  grain, letterbox and a title block (place, ship, credits), `sharePostcard()` (Web Share / Capacitor Share with a file),
+  `downloadPostcard()`.
+- `src/components/spacebound/Cinema.tsx`: director overlay. Drag = orbit, wheel / pinch = zoom, look chips, letterbox toggle,
+  auto orbit, dolly zoom (4.2 s), shutter -> postcard preview (Share / Save / Retake / Done). Travel header shows
+  `CINEMA TRAVEL · <destination> · <distance> · AUTOPILOT/HOLDING`.
+- Engine (`// cinema-v1` in engine.ts): `cinemaEnter(live)`, `cinemaTravel()`, `cinemaExit()`, `cinemaOrbit/Zoom/Auto/Dolly`,
+  `cinemaShot()`, `updateCinema()`, `cinemaTarget()`, `Snap.cinema` / `Snap.cinemaLive`. Photo mode returns early from
+  `update()` (fuel/life/contracts frozen); travel mode runs the sim first and the camera after, so the ship keeps flying.
+- Entry: `C` in flight (keyboard or on-screen C button) = travel; `C` in EVA = photo. `G`, pause menu **"Save to gallery"**,
+  desktop HUD chip **"PHOTO"** (`.sb-cin-hud`) = photo; pause menu "Cinema travel" = travel. The travel overlay is a clean
+  movie view (header + hide + "Take control" only) — look chips, letterbox/dolly toggles and the shutter live only in photo
+  mode, so taking a postcard means pause > Save to gallery (or `G` on desktop). Exit: `C` / `Esc` / Android back, the X
+  button ("Take control" in travel). Chase <-> cockpit is now pause menu "Cockpit view" / "Chase view".
+  Contract markers, destination beacons/beams and landing-zone rings are hidden while a mode is on. Near Vesper Station
+  the cinema camera stops at the hull (raycast), and the station autopilot parks at 8 su instead of 5 so the
+  flight-scale ship is not inside the station model.
+- No save schema change. Postcard sharing on the phone needs `npx cap sync android` (Capacitor Share plugin already installed).
+
 ## Known issues / untested
 - Purchases are not verified on a server. A modded APK could fake a purchase. Low priority while the save is local
   (a cheater can also edit the save); add a Cloud Function check of the purchase token if a cloud save or leaderboard is added.
@@ -134,3 +162,19 @@ Branch feature/eva (built on feature/rescue-eva). Contract content lives in `src
 - Save: `cosmetics` (bought ids) and `looks` (per ship). Same save version 4, `sanitize()` fills them in for older saves; `keepPaid()` keeps them on new game / reset. A look that uses a part that is not owned falls back to stock.
 - Garage UI: `LookPicker` in Game.tsx. Tapping a paint or sticker previews it on the ship (`previewLook`), then Equip / Buy (`confirmLook`) or Undo (`cancelLook`). If Nova is short the button opens the Store Nova tab. Hidden for under-13 players (no Store).
 - Tests: `npx tsx scripts/looks.test.mts` (pure logic). Not verified on a phone yet: how the paint looks on each of the 12 ships (the body / accent guess is by material volume), decal position and size (some ships may need a tuned spot), sticker pictures, garage layout on small landscape screens.
+
+## Flight controls, autopilot, mini-map (2026-11-24)
+- **Arcade flight** (`arcade-flight-v1`, engine.ts updateFlight): the velocity turns towards the nose at `ALIGN_RATE` (1.8/s), speed kept.
+  Off when range-locked or out of fuel. Before this, turning only rotated the nose and the ship kept drifting the old way.
+- **Autopilot** (`autopilot-v1`): pure planner in `src/game/autopilot.ts` (no three.js): climb out of a planet, detour round planets / the Sun,
+  cruise, brake early near the target, report "arrived". Engine: `toggleAutopilot()` (AUTO button, P key), `apTarget()` (hover 12 su over a
+  landing beacon, the flyby beacon for gas giants, the station, the gate), `autopilotStep()` (eases the nose, sets throttle, brakes).
+  Any steer / pitch / throttle input hands control back. Landing assist is skipped while it flies. It never lands by itself.
+  Tests: `npx tsx scripts/autopilot.test.mts` flies 13 real routes with a copy of the flight model (keep its numbers in step with engine.ts).
+- **Mini-map** (`minimap-v1`): `src/components/spacebound/MiniMap.tsx`, canvas, heading-up, target diamond / rim arrow, tap = Solar chart.
+  Data from `engine.miniMap()`. The HUD right column is now one flex column (mini-map + target box, landing zones under them).
+- **Solar chart**: orange "you are here" marker (`chartShipPos`, placed between the two nearest planets / gates, the orrery is not to scale)
+  and a "You: near Mars" line (`shipWhere`).
+- **Flyby feedback**: a beacon passed before its previous mission now says which mission must be done first (`blockedText`).
+- **Takeoff**: leaving the planet that was the nav target sets the target to Earth (`enterFlightFrom`).
+- Not verified on a phone yet: alignment feel (ALIGN_RATE), autopilot turn speed near gas giants, mini-map size on small landscape screens.
